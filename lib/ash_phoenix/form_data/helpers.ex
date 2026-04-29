@@ -35,9 +35,9 @@ defmodule AshPhoenix.FormData.Helpers do
     |> Macro.underscore()
   end
 
-  defp match_path_filter?(path, path_filter, form_keys \\ []) do
+  defp match_path_filter?(path, path_filter, form_keys) do
     path == path_filter ||
-      (!Enum.empty?(form_keys) && Enum.count(path) > Enum.count(path_filter) &&
+      (Enum.count(path) > Enum.count(path_filter) &&
          !form_would_capture?(form_keys, path, path_filter))
   end
 
@@ -76,7 +76,7 @@ defmodule AshPhoenix.FormData.Helpers do
       if Map.has_key?(error, :path) && path_filter do
         match? =
           match_path_filter?(error.path, path_filter, form_keys) ||
-            Enum.any?(additional_path_filters, &match_path_filter?(error.path, &1))
+            error.path in additional_path_filters
 
         match?
       else

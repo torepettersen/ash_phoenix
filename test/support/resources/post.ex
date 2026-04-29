@@ -47,6 +47,23 @@ defmodule AshPhoenix.Test.Post do
       end
     end
 
+    action :with_map_arg, :map do
+      argument :label, :string, allow_nil?: false
+
+      argument :metadata, :map,
+        allow_nil?: true,
+        constraints: [
+          fields: [
+            color: [type: :string, allow_nil?: false],
+            size: [type: :string]
+          ]
+        ]
+
+      run fn input, _ ->
+        {:ok, %{label: input.arguments.label, metadata: input.arguments.metadata}}
+      end
+    end
+
     create :create_with_before_action do
       change before_action(fn changeset, _ -> Ash.Changeset.add_error(changeset, "nope") end)
     end

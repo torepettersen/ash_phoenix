@@ -3065,6 +3065,18 @@ defmodule AshPhoenix.Form do
   end
 
   defp gather_errors(form, format, acc \\ %{}, trail \\ []) do
+    unconfigured = unconfigured_error_fields(form)
+
+    # Add virtual form_keys so unconfigured field errors don't duplicate at root
+    form =
+      if unconfigured == [] do
+        form
+      else
+        Map.update!(form, :form_keys, fn keys ->
+          keys ++ Enum.map(unconfigured, &{&1, type: :single})
+        end)
+      end
+
     errors = errors(form, format: format)
 
     acc =
@@ -3093,6 +3105,30 @@ defmodule AshPhoenix.Form do
           gather_errors(nested_form, format, acc, trail ++ [key])
       end
     end)
+    |> then(
+      &Enum.reduce(unconfigured, &1, fn field, acc ->
+        nested =
+          transform_errors(form, form.source.errors, [field], [], form.post_process_errors)
+          |> format_errors(format)
+
+        if nested == [], do: acc, else: Map.put(acc, trail ++ [field], nested)
+      end)
+    )
+  end
+
+  defp unconfigured_error_fields(%{errors: errors}) when errors in [false, nil], do: []
+
+  defp unconfigured_error_fields(form) do
+    configured = MapSet.new(form.form_keys || [], fn {key, config} -> config[:for] || key end)
+
+    form.source.errors
+    |> List.wrap()
+    |> Enum.flat_map(fn
+      %{path: [head | _]} -> [head]
+      _ -> []
+    end)
+    |> Enum.uniq()
+    |> Enum.reject(&MapSet.member?(configured, &1))
   end
 
   defp gather_ash_errors(form, format, acc \\ [], trail \\ []) do
@@ -6172,24 +6208,76 @@ defmodule AshPhoenix.Form do
 
     @impl true
     def to_form(form, _phoenix_form, field, opts) do
-      unless Keyword.has_key?(form.form_keys, field) do
-        raise AshPhoenix.Form.NoFormConfigured,
-          resource: form.resource,
-          action: form.action,
-          field: field,
-          available: Keyword.keys(form.form_keys || [])
-      end
+      if Keyword.has_key?(form.form_keys, field) do
+        case form.form_keys[field][:type] || :single do
+          :single ->
+            if form.forms[field] do
+              to_form(form.forms[field], opts)
+            end
 
-      case form.form_keys[field][:type] || :single do
-        :single ->
-          if form.forms[field] do
-            to_form(form.forms[field], opts)
-          end
+          :list ->
+            form.forms[field]
+            |> Kernel.||([])
+            |> Enum.map(&to_form(&1, opts))
+        end
+      else
+        string_field = to_string(field)
+        params = Map.get(form.params || %{}, string_field, %{})
 
-        :list ->
-          form.forms[field]
-          |> Kernel.||([])
-          |> Enum.map(&to_form(&1, opts))
+        case params do
+          %{} ->
+            errors =
+              if form.errors do
+                transform_errors(
+                  form,
+                  form.source.errors,
+                  [field],
+                  [],
+                  form.post_process_errors
+                )
+              else
+                []
+              end
+
+            {opts, params} =
+              if form.submitted_once? do
+                # Strip _unused_ keys and ensure error fields are present in params
+                # so that Phoenix.Component.used_input?/1 returns true for them.
+                params =
+                  params
+                  |> Map.reject(fn {key, _} -> String.starts_with?(key, "_unused_") end)
+
+                params =
+                  Enum.reduce(errors, params, fn {field, _}, acc ->
+                    field_str = to_string(field)
+                    Map.put_new(acc, field_str, "")
+                  end)
+
+                {Keyword.delete(opts, :used_inputs), params}
+              else
+                used = params |> Map.keys() |> MapSet.new()
+                {Keyword.put(opts, :used_inputs, used), params}
+              end
+
+            %Phoenix.HTML.Form{
+              source: params,
+              impl: Phoenix.HTML.FormData.Map,
+              id: form.id <> "_" <> string_field,
+              name: form.name <> "[" <> string_field <> "]",
+              errors: errors,
+              data: %{},
+              params: params,
+              hidden: [],
+              options: opts
+            }
+
+          _ ->
+            raise AshPhoenix.Form.NoFormConfigured,
+              resource: form.resource,
+              action: form.action,
+              field: field,
+              available: Keyword.keys(form.form_keys || [])
+        end
       end
       |> List.wrap()
     end

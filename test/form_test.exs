@@ -28,7 +28,7 @@ defmodule AshPhoenix.FormTest do
   end
 
   defp inputs_for(form, key) do
-    form[key].value
+    FormData.to_form(form.source, form, key, [])
   end
 
   describe "non-map form values" do
@@ -2651,5 +2651,121 @@ defmodule AshPhoenix.FormTest do
                 }
               ]
             }} = Form.submit(result, params: result.params)
+  end
+
+  describe "inputs_for on non-form-key map fields" do
+    test "it builds a nested form with name, id, and params from the field" do
+      [form] =
+        Post
+        |> Form.for_action(:with_map_arg,
+          domain: Domain,
+          params: %{"label" => "test", "metadata" => %{"color" => "red", "size" => "large"}}
+        )
+        |> form_for("action")
+        |> inputs_for(:metadata)
+
+      assert form.name == "form[metadata]"
+      assert form.id == "form_metadata"
+      assert form.params == %{"color" => "red", "size" => "large"}
+
+      color_field = form[:color]
+      assert color_field.value == "red"
+      assert color_field.name == "form[metadata][color]"
+      assert color_field.id == "form_metadata_color"
+    end
+
+    test "it returns a nested form with empty params when the field is missing" do
+      [form] =
+        Post
+        |> Form.for_action(:with_map_arg,
+          domain: Domain,
+          params: %{"label" => "test"}
+        )
+        |> form_for("action")
+        |> inputs_for(:metadata)
+
+      assert form.params == %{}
+    end
+
+    test "errors are set on the nested form on validate" do
+      params = %{"label" => "test", "metadata" => %{"color" => ""}}
+
+      [form] =
+        Post
+        |> Form.for_action(:with_map_arg, domain: Domain, params: params)
+        |> Form.validate(params)
+        |> form_for("action")
+        |> inputs_for(:metadata)
+
+      assert [{:color, {"value must not be nil", _vars}}] = form.errors
+    end
+
+    test "errors are set on the nested form after failed submit" do
+      params = %{"label" => "test", "metadata" => %{"color" => ""}}
+
+      {:error, form} =
+        Post
+        |> Form.for_action(:with_map_arg, domain: Domain, params: params)
+        |> Form.submit(params: params)
+
+      [form] =
+        form
+        |> form_for("action")
+        |> inputs_for(:metadata)
+
+      assert [{:color, {"value must not be nil", _vars}}] = form.errors
+    end
+
+    test "errors for the nested map field are included in `Form.errors/2` with `for_path: :all`" do
+      params = %{"label" => "test", "metadata" => %{"color" => ""}}
+
+      form =
+        Post
+        |> Form.for_action(:with_map_arg, domain: Domain, params: params)
+        |> Form.validate(params)
+
+      assert %{[:metadata] => [color: "value must not be nil"]} =
+               Form.errors(form, for_path: :all)
+    end
+
+    test "used_input?/1 hides errors for untouched fields before submit, shows them after" do
+      params = %{"label" => "test", "metadata" => %{}}
+
+      [nested_before] =
+        Post
+        |> Form.for_action(:with_map_arg, domain: Domain, params: params)
+        |> Form.validate(params)
+        |> form_for("action")
+        |> inputs_for(:metadata)
+
+      refute Phoenix.Component.used_input?(nested_before[:color])
+
+      {:error, submitted} =
+        Post
+        |> Form.for_action(:with_map_arg, domain: Domain, params: params)
+        |> Form.submit(params: params)
+
+      [nested_after] =
+        submitted
+        |> form_for("action")
+        |> inputs_for(:metadata)
+
+      assert Phoenix.Component.used_input?(nested_after[:color])
+    end
+
+    test "it raises when the field params are not a map" do
+      form =
+        Post
+        |> Form.for_action(:with_map_arg,
+          domain: Domain,
+          params: %{"label" => "test", "metadata" => "not_a_map"}
+        )
+
+      assert_raise AshPhoenix.Form.NoFormConfigured, fn ->
+        form
+        |> form_for("action")
+        |> inputs_for(:metadata)
+      end
+    end
   end
 end
